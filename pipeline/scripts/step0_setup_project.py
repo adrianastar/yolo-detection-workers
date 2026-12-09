@@ -30,6 +30,7 @@ from utilities.configurations.paths import (
     PREDICT_IMAGES_DIR,
     PREDICT_MODELS_DIR,
     PREDICT_RESULTS_DIR,
+    PREDICT_VIDEOS_DIR,
     UTILITIES_CONFIGURATIONS_DIR,
     UTILITIES_CONFIGURATIONS_CONSTANTS_DIR,
 )
@@ -65,6 +66,7 @@ REQUIRED_PROJECT_FOLDERS = [
     PREDICT_IMAGES_DIR,
     PREDICT_MODELS_DIR,
     PREDICT_RESULTS_DIR,
+    PREDICT_VIDEOS_DIR,
     UTILITIES_CONFIGURATIONS_DIR,
     UTILITIES_CONFIGURATIONS_CONSTANTS_DIR,
 ]
@@ -153,6 +155,13 @@ def setup_project() -> None:
                 else extracted_dir
             )
 
+            missing = [
+                name for name in EXPECTED_DATA_RAW_FOLDERS if not (source_dir / name).is_dir()
+            ] + [
+                name for name in EXPECTED_DATA_RAW_FILES if not (source_dir / name).is_file()
+            ]
+            if missing:
+                raise ValueError(f"Dataset archive is missing {', '.join(missing)}")
             for name in EXPECTED_DATA_RAW_FOLDERS + EXPECTED_DATA_RAW_FILES:
                 shutil.move(
                     str(source_dir / name.rstrip("/")),

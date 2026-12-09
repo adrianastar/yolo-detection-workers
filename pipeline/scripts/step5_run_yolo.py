@@ -1,15 +1,19 @@
 """PORTFOLIO: Train YOLO and save each experiment with its parameters and results"""
 
+import argparse
+import json
 import logging
 import sys
 
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 from utilities.configurations.device import choose_device
+from utilities.configurations.constants.data import DEFAULT_TRAINING_VERSION
 from utilities.configurations.paths import (
     PROJECT_DIR,
     DATA_MODEL_FORMATS_YOLO_DIR,
     PORTFOLIO_YOLO_DIR,
+    PORTFOLIO_YOLO_PRETRAINED_DIR,
     RED,
     GREEN,
     RESET,
@@ -41,7 +45,7 @@ class YoloModel:
             weights_path = from_existing_weights_path
             # Le fichier doit déjà exister : aucun téléchargement
             if not weights_path.is_file():
-                raise FileNotFoundError(f"""Weights file not found at: {weights_path.relative_to(PROJECT_DIR)}""")
+                raise FileNotFoundError(f"Weights file not found at: {weights_path}")
         else:
             weights_path = from_pretrained_weights_path
             # Charger les poids préentraînés s'ils existent,
@@ -50,7 +54,8 @@ class YoloModel:
     
         self.model = YOLO(model=weights_path)
         self.initial_weights_path = weights_path
-        logger.info(f"""{GREEN}→ Model weights loaded at: {weights_path.relative_to(PROJECT_DIR)}
+        logger.info(f"""{GREEN}Loaded model weights
+→ path: {weights_path}
 {RESET}""") # if downloaded from internet, there is a log saying it
 
     def train(
@@ -64,9 +69,11 @@ class YoloModel:
             mosaic=1.0,
             close_mosaic=10,
             seed=3,
-            device=choose_device(),
+            device=None,
+            workers=0,
         ):
 
+        device = device if device is not None else choose_device()
         data_yaml_path =  DATA_MODEL_FORMATS_YOLO_DIR / v / "data.yaml"
         if not data_yaml_path.is_file():
             raise FileNotFoundError(f"data.yaml not found at: {data_yaml_path.relative_to(PROJECT_DIR)}")
@@ -109,6 +116,7 @@ _____________________________________________________________________________
             close_mosaic=close_mosaic,
             seed=seed,
             device=device,
+            workers=workers,
             project=str(experiments_dir), 
             name=experiment_name,
         )
@@ -119,7 +127,7 @@ _____________________________________________________________________________
         experiment_info = f"""
 EXPERIMENT
 → name: {experiment_name}
-→ initial used weights: {self.initial_weights_path.relative_to(PROJECT_DIR)}
+→ initial used weights: {self.initial_weights_path}
 → trained on data from YAML: {data_yaml_path.relative_to(PROJECT_DIR)}
 _____________________________________________________________________________
 OUTPUT
@@ -129,5 +137,39 @@ _____________________________________________________________________________
         logger.info(f"""{GREEN}{experiment_info}{RESET}""")
         # Enregistrer le récapitulatif dans le dossier de l'expérience
         info_path = experiment_dir / "experiment_info.txt"
-        _ = info_path.write_text(data=experiment_info+training_model_info)
+        info_path.write_text(experiment_info + training_model_info, encoding="utf-8")
+        metadata = {
+            "experiment": {"name": experiment_dir.name, "model_name": self.initial_weights_path.stem},
+            "training_parameters": {
+                "epochs": epochs, "patience": patience, "freeze": freeze, "imgsz": imgsz,
+                "batch": batch, "mosaic": mosaic, "close_mosaic": close_mosaic, "seed": seed,
+                "device": device,
+            },
+        }
+        (experiment_dir / "experiment_info.json").write_text(
+            json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
+        )
+        return experiment_dir
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train a YOLO model on a prepared PPE dataset.")
+    parser.add_argument("--version", default=DEFAULT_TRAINING_VERSION)
+    parser.add_argument("--weights", type=Path, default=PORTFOLIO_YOLO_PRETRAINED_DIR / "yolo26x.pt")
+    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--imgsz", type=int, default=960)
+    parser.add_argument("--batch", type=int, default=16)
+    parser.add_argument("--device", help="Ultralytics device such as cpu, mps or 0")
+    args = parser.parse_args()
+    if not (DATA_MODEL_FORMATS_YOLO_DIR / args.version / "data.yaml").is_file():
+        parser.error(f"Dataset {args.version!r} is missing. Run pipeline/main_data.py first.")
+    model = YoloModel(from_pretrained_weights_path=args.weights.resolve())
+    model.train(
+        v=args.version, epochs=args.epochs, imgsz=args.imgsz, batch=args.batch,
+        device=args.device, patience=0,
+    )
+
+
+if __name__ == "__main__":
+    main()
 

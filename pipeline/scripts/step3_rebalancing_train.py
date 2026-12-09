@@ -7,7 +7,8 @@ import sys
 
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2]))
-from utilities.configurations.paths import PROJECT_DIR, DATA_DATASET_VERSIONS_DIR, PROJECT_DIR, GREEN, RED, ORANGE, RESET
+from utilities.configurations.constants.data import DEFAULT_DATASET_VERSION, DEFAULT_TRAINING_VERSION, SPLIT_RANDOM_STATE
+from utilities.configurations.paths import PROJECT_DIR, DATA_DATASET_VERSIONS_DIR, GREEN, RED, ORANGE, RESET
 from utilities.visualization import export_annotated_images
 
 logger = logging.getLogger(name=__name__)
@@ -60,7 +61,7 @@ def check_if_needs_rebalancing(
 → maximum allowed gap: {max_allowed_gap:.2%}
 """)
 
-    if gap <= max_allowed_gap:
+    if proportions.empty or gap <= max_allowed_gap:
         logger.info(f"""{RED}No rebalancing needed{RESET}
 → keeping the copied dataset unchanged!
 (because the gap doesn't exceed the (chosen) allowed threshold = {max_allowed_gap:.2%})
@@ -163,11 +164,15 @@ def duplicate_rows_for_label(label, df_label, df_label_stats, ls_unique_filename
     df_pieces = [df]
     for k in range(1, q + 1): 
         df_q = df_unique.copy()
-        df_q["filenames"] = df_q["filenames"].str.removesuffix(".jpg") + f"_duplicated_{k}.jpg"
+        df_q["filenames"] = df_q["filenames"].map(
+            lambda filename: f"{Path(filename).stem}_duplicated_{k}{Path(filename).suffix}"
+        )
         df_pieces.append(df_q)
 
-    df_r = df_unique.sample(r, random_state=42).copy()
-    df_r["filenames"] = df_r["filenames"].str.removesuffix(".jpg") + f"_duplicated_{q + 1}.jpg"
+    df_r = df_unique.sample(r, random_state=SPLIT_RANDOM_STATE).copy()
+    df_r["filenames"] = df_r["filenames"].map(
+        lambda filename: f"{Path(filename).stem}_duplicated_{q + 1}{Path(filename).suffix}"
+    )
     df_pieces.append(df_r)
     
     df_augmented = pd.concat(df_pieces, ignore_index=True)
@@ -222,7 +227,7 @@ def check_versions(df):
     df_check = df.copy()
     df_check["version"] = (
         df_check["filenames"]
-        .str.removesuffix(".jpg")
+        .map(lambda filename: Path(filename).stem)
         .str.split("_duplicated_")
         .str[1]
         .fillna("0")
@@ -237,14 +242,9 @@ def check_versions(df):
     )
     df_versions["total"] = df_versions.sum(axis=1)
     df_versions = df_versions.rename(columns={"_0": "None"})
-    d = df_versions.reset_index()
-    
-    logger.info(f"""{RED}Check if the filenames versions make sense!{RESET}
+    logger.info(f"""Training labels after rebalancing
+→ counts by duplication suffix:
 {GREEN}{df_versions.to_string()}{RESET}
-→ how to interpet: 
-Label '{d.iloc[1,0]}' had already {d.iloc[1,1]} images
-and {d.iloc[1,2]} 'unique' images were copied with "_duplicated_1" suffix, {d.iloc[1,3]} images with "_duplicated_2", ...
-→ the 'totals' should be equal and all and represent {round(1/df.labels.nunique(),3)} of the total: {df.shape[0]}.
 """)
     return df_versions
 
@@ -258,8 +258,10 @@ def save_df_to_csv(
         path_or_buf=to_destination_labels_dir / f"{name_df}.csv", 
         index=False
     )
-    logger.info(f"""→ saved new (balanced) {name_df} that has {df["filenames"].nunique()} images (for {df.shape[0]} bounding-boxes)
-to csv: {to_destination_labels_dir.relative_to(PROJECT_DIR)}
+    logger.info(f"""Saved the balanced training labels
+→ images: {df["filenames"].nunique()}
+→ bounding boxes: {df["labels"].count()}
+→ CSV: {to_destination_labels_dir.relative_to(PROJECT_DIR) / f"{name_df}.csv"}
 """)
 
 
@@ -314,9 +316,11 @@ ________________________________________________________________________________
     
 ###################################################################################################################
 def data_rebalancing_train(
-        v_input: str = "v_1",
-        v_output: str = "v_2",
+        v_input: str = DEFAULT_DATASET_VERSION,
+        v_output: str = DEFAULT_TRAINING_VERSION,
         export_images_with_labels_verifications: bool = False,
+        *,
+        overwrite: bool = False,
     ) -> Path:
     global DATA_DATASET_VERSIONS_V_1_DIR
     global DATA_DATASET_VERSIONS_V_2_DIR
@@ -351,12 +355,11 @@ def data_rebalancing_train(
         raise FileNotFoundError(f"Input dataset not found: {DATA_DATASET_VERSIONS_V_1_DIR}")
 
     if DATA_DATASET_VERSIONS_V_2_DIR.exists():
-        answer = input(f"""{ORANGE}The output folder version {v_output} already exists:{RESET}
+        if not overwrite and input(f"""{ORANGE}The output folder version {v_output} already exists:{RESET}
 → at: {DATA_DATASET_VERSIONS_V_2_DIR.relative_to(PROJECT_DIR)}
 → {ORANGE}to continue, {v_output} content will be deleted and replaced with the new data.
 Continue? Type 'y' to confirm: {RESET}
-""").strip().lower()
-        if answer != "y":
+""").strip().lower() != "y":
             raise SystemExit(f"{ORANGE}Operation cancelled. {DATA_DATASET_VERSIONS_V_2_DIR} remains unchanged!{RESET}")
         shutil.rmtree(DATA_DATASET_VERSIONS_V_2_DIR)
 
@@ -374,6 +377,8 @@ Continue? Type 'y' to confirm: {RESET}
     df_train = read_and_prepare_df_train(
         from_source_df_labels_dir=DATA_DATASET_VERSIONS_V_2_SPLIT_LABELS_TRAIN_DIR
     )
+    df_background = df_train[df_train["labels"].isna()]
+    df_train = df_train.dropna(subset=["labels"])
     # if returns True, it needs rebalancing, if returns false, it stops
     if not check_if_needs_rebalancing(df=df_train):
         logger.info(f"""You might use {DATA_DATASET_VERSIONS_V_2_DIR.relative_to(PROJECT_DIR)} 
@@ -401,6 +406,8 @@ or change 'max_extra_copies' argument.
         ls_unique_filenames=ls_unique_filenames
     )
     check_versions(df=df_final)
+    if not df_background.empty:
+        df_final = pd.concat([df_final, df_background], ignore_index=True)
     write_df_labels_and_images(
         df=df_final,
         to_destination_df_labels_dir=DATA_DATASET_VERSIONS_V_2_SPLIT_LABELS_TRAIN_DIR,
@@ -411,7 +418,7 @@ or change 'max_extra_copies' argument.
     if export_images_with_labels_verifications:
         export_annotated_images(
             from_source_images_dir=DATA_DATASET_VERSIONS_V_2_SPLIT_IMAGES_TRAIN_DIR,
-            from_source_labels_path=DATA_DATASET_VERSIONS_V_2_SPLIT_LABELS_TRAIN_DIR / "df_train.csv",
+            from_labels_df=df_final.dropna(subset=["labels"]),
             to_destination_verifications_dir=DATA_DATASET_VERSIONS_V_2_SPLIT_DIR / "verifications" / "train",
         )
 
@@ -421,10 +428,6 @@ or change 'max_extra_copies' argument.
 
 
 if __name__ == "__main__":
-    data_rebalancing_train(
-        v_input="v_1",
-        v_output="v_2",
-        export_images_with_labels_verifications=True,
-    )
+    data_rebalancing_train()
 
 

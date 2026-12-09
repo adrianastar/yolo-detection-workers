@@ -35,7 +35,7 @@ The project has now this format:
 │   ├── images/
 │   ├── models/
 │   ├── results/
-│   └── scripts/
+│   └── videos/
 └── utilities/
     └── configurations/
         └── constants/
@@ -56,6 +56,12 @@ def message_input_data_format_raw(
 
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+PPE_CLASS_NAMES = (
+    "person", "hardhat", "hardhat_wrong", "no_hardhat", "vest",
+    "vest_wrong", "no_vest", "gloves", "no_gloves",
+)
+DEFAULT_DATASET_VERSION = "v_1_bis"
+DEFAULT_TRAINING_VERSION = "v_2_bis"
 
 
 

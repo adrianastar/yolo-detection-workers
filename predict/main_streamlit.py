@@ -1,8 +1,10 @@
 import cv2
-import imageio
+import imageio.v2 as imageio
+import imageio_ffmpeg
 import numpy as np
 import streamlit as st
 import json
+import subprocess
 import time
 import tempfile
 from PIL import Image
@@ -11,15 +13,13 @@ from ultralytics import YOLO
 import sys
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
-from utilities.configurations.paths import PORTFOLIO_YOLO_DIR, PREDICT_DIR
+from utilities.configurations.paths import DATA_RAW_DIR, PREDICT_DIR, PREDICT_RESULTS_DIR
+from utilities.predictions import (
+    ARCHIVED_PPE_EXPERIMENT, confidence_for_weights, find_ppe_weights, weights_experiment_dir,
+)
 
 
-APP_DIR = Path(__file__).resolve().parent
-PREDICTED_VIDEO_PATH = APP_DIR / "construction_sites2_predicted.mp4"
-WEIGHTS_PATH = PORTFOLIO_YOLO_DIR / "v_1" / "experiment_09" / "weights" / "best.pt"
-EXPERIMENT_INFO_PATH = WEIGHTS_PATH.parents[1] / "experiment_info.json"
-EVALUATION_TEST_DIR = WEIGHTS_PATH.parents[1] / "evaluation" / "test"
-BEST_CONF_PATH = WEIGHTS_PATH.parents[1] / "evaluation" / "best_conf.json"
+PREDICTED_VIDEO_PATH = PREDICT_RESULTS_DIR / "videos" / "construction_sites3_predicted_with_id.mp4"
 EXAMPLE_IMAGES_DIR = PREDICT_DIR / "images"
 NB_EXAMPLES = 7
 
@@ -83,7 +83,24 @@ st.markdown(
 
 @st.cache_resource
 def load_model(path):
-    return YOLO(path)
+    return YOLO(str(path))
+
+
+def select_example_images():
+    st.session_state["use_examples"] = True
+
+
+@st.cache_data(show_spinner=False)
+def play_demo_video(path, modified_at):
+    with tempfile.TemporaryDirectory() as temp_dir:
+        output = Path(temp_dir) / "demo.mp4"
+        subprocess.run(
+            [imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-v", "error", "-i", str(path),
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
+             "-movflags", "+faststart", str(output)],
+            check=True, capture_output=True, timeout=30,
+        )
+        return output.read_bytes()
 
 
 def get_video_duration_seconds(video_path):
@@ -91,8 +108,8 @@ def get_video_duration_seconds(video_path):
     fps = capture.get(cv2.CAP_PROP_FPS)
     total_frames = capture.get(cv2.CAP_PROP_FRAME_COUNT)
     capture.release()
-    if not fps:
-        return 0.0
+    if fps <= 0 or total_frames <= 0:
+        raise OSError("Could not read the uploaded video.")
     duration_seconds = total_frames / fps
     return duration_seconds
 
@@ -111,43 +128,40 @@ def render_video(model, video_path, conf, class_ids, display_names, progress_bar
     total_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
     start_time = time.time()
 
+    try:
+        return encode_video(capture, fps, total_frames, start_time, model, conf,
+                            class_ids, display_names, progress_bar)
+    finally:
+        capture.release()
+
+
+def encode_video(capture, fps, total_frames, start_time, model, conf,
+                 class_ids, display_names, progress_bar):
     with tempfile.TemporaryDirectory() as tmp_dir:
         output_path = Path(tmp_dir) / "output.mp4"
-        writer = imageio.get_writer(
-            str(output_path), fps=fps, codec="libx264", macro_block_size=None
-        )
         processed_frames = 0
-        while True:
-            success, frame_bgr = capture.read()
-            if not success:
-                break
-            result = model.predict(
-                source=frame_bgr,
-                conf=conf,
-                classes=list(class_ids),
-                verbose=False,
-            )[0]
-            result.names = display_names
-            annotated_bgr = result.plot()
-            annotated_rgb = annotated_bgr[:, :, ::-1]
-            writer.append_data(annotated_rgb)
+        with imageio.get_writer(str(output_path), fps=fps, codec="libx264", macro_block_size=2) as writer:
+            while True:
+                success, frame_bgr = capture.read()
+                if not success:
+                    break
+                result = model.predict(
+                    source=frame_bgr, conf=conf, classes=list(class_ids), verbose=False,
+                )[0]
+                result.names = display_names
+                writer.append_data(cv2.cvtColor(result.plot(), cv2.COLOR_BGR2RGB))
 
-            processed_frames += 1
-            progress_ratio = min(processed_frames / total_frames, 1.0)
-            elapsed_seconds = time.time() - start_time
-            seconds_per_frame = elapsed_seconds / processed_frames
-            remaining_seconds = seconds_per_frame * (total_frames - processed_frames)
-            progress_bar.progress(
-                value=progress_ratio,
-                text=(
-                    f"Frame {processed_frames}/{total_frames} "
-                    f"· about {format_seconds(remaining_seconds)} left"
-                ),
-            )
-        writer.close()
-        capture.release()
-        video_bytes = output_path.read_bytes()
-    return video_bytes
+                processed_frames += 1
+                progress_ratio = min(processed_frames / max(total_frames, 1), 1.0)
+                seconds_per_frame = (time.time() - start_time) / processed_frames
+                remaining_seconds = seconds_per_frame * max(total_frames - processed_frames, 0)
+                progress_bar.progress(
+                    value=progress_ratio,
+                    text=f"Frame {processed_frames}/{total_frames} · about {format_seconds(remaining_seconds)} left",
+                )
+        if not processed_frames:
+            raise OSError("No video frames could be decoded.")
+        return output_path.read_bytes()
 
 
 title_column, links_column = st.columns(spec=[3, 1])
@@ -166,8 +180,22 @@ links_column.markdown(
     unsafe_allow_html=True,
 )
 
-model = load_model(WEIGHTS_PATH)
-names = model.names  # dict {0: "...", 1: "...", ...}
+weights = None
+model = None
+try:
+    weights = find_ppe_weights()
+    if weights is not None:
+        conf = confidence_for_weights(weights)
+        model = load_model(weights)
+except (OSError, ValueError, RuntimeError) as exc:
+    st.error(f"Could not load the PPE model: {exc}")
+
+if model is None:
+    st.info("Train a PPE model with pipeline/main_model.py or set PPE_WEIGHTS to a trained checkpoint to enable uploads.")
+
+experiment_dir = weights_experiment_dir(weights) if weights else ARCHIVED_PPE_EXPERIMENT
+evaluation_test_dir = experiment_dir / "evaluation" / "test"
+names = model.names if model is not None else dict(enumerate(DISPLAY_NAMES))
 
 display_names = {}
 displayable_class_ids = []
@@ -177,17 +205,14 @@ for class_id, class_name in names.items():
         displayable_class_ids.append(class_id)
 
 experiment_info = {}
-if EXPERIMENT_INFO_PATH.is_file():
-    with open(EXPERIMENT_INFO_PATH, "r") as file:
-        experiment_info = json.load(file)
+experiment_info_path = experiment_dir / "experiment_info.json"
+if experiment_info_path.is_file():
+    with experiment_info_path.open(encoding="utf-8") as file:
+        metadata = json.load(file)
+    if metadata.get("experiment", {}).get("name") == experiment_dir.name:
+        experiment_info = metadata
 model_name = experiment_info.get("experiment", {}).get("model_name", "?")
 training_parameters = experiment_info.get("training_parameters", {})
-
-with open(BEST_CONF_PATH, "r") as file:
-    best_conf_data = json.load(file)
-best_conf = best_conf_data["conf_selected_on_val"]
-conf = best_conf if best_conf is not None else 0.25
-
 
 st.write("")
 with st.expander("About the project"):
@@ -258,7 +283,7 @@ tab_video, tab_predictions, tab_performance = st.tabs(["Try with video", "Try wi
 # (aucune classe cochée) n'empêche pas son affichage.
 with tab_performance:
     st.subheader("Evaluation on the test set")
-    evaluation_images = sorted(EVALUATION_TEST_DIR.glob("*.png"))
+    evaluation_images = sorted(evaluation_test_dir.glob("*.png"))
     if not evaluation_images:
         st.info("No evaluation images found.")
     columns = st.columns(2)
@@ -272,12 +297,16 @@ with tab_video:
     _, center, _ = st.columns([1, 2, 1])
     with center:
         st.markdown("##### 1. Pre-recorded result")
-        st.video(
-            data=str(PREDICTED_VIDEO_PATH),
-            loop=True,
-            autoplay=True,
-            muted=True,
-        )
+        if PREDICTED_VIDEO_PATH.is_file():
+            try:
+                st.video(
+                    data=play_demo_video(PREDICTED_VIDEO_PATH, PREDICTED_VIDEO_PATH.stat().st_mtime),
+                    loop=True, autoplay=True, muted=True,
+                )
+            except (OSError, subprocess.SubprocessError):
+                st.warning("The pre-recorded video could not be prepared for playback.")
+        else:
+            st.info("No pre-recorded video found.")
 
         st.divider()
         st.markdown("##### 2. Try it yourself")
@@ -290,9 +319,11 @@ The model analyzes the video frame by frame, so it can take a few minutes to hav
         uploaded_video = st.file_uploader(
             label="Upload your own video",
             type=["mp4", "mov", "avi"],
+            disabled=model is None,
+            key="video_upload",
         )
 
-        can_run = uploaded_video is not None
+        can_run = model is not None and uploaded_video is not None
         if uploaded_video is not None:
             video_size_megabytes = uploaded_video.size / (1024 * 1024)
             if video_size_megabytes > MAX_VIDEO_SIZE_MEGABYTES:
@@ -302,31 +333,27 @@ The model analyzes the video frame by frame, so it can take a few minutes to hav
                 )
                 can_run = False
 
-        if st.button(label="Run the model on this video", disabled=not can_run):
-            video_suffix = Path(uploaded_video.name).suffix
-            with tempfile.NamedTemporaryFile(delete=False, suffix=video_suffix) as temporary_file:
-                temporary_file.write(uploaded_video.getvalue())
-            video_to_process_path = Path(temporary_file.name)
-
-            video_duration_seconds = get_video_duration_seconds(video_path=video_to_process_path)
-            if video_duration_seconds > MAX_VIDEO_DURATION_SECONDS:
-                st.error(
-                    f"Video too long ({video_duration_seconds:.0f} s). "
-                    f"Maximum: {MAX_VIDEO_DURATION_SECONDS} s."
-                )
-            elif not selected_ids:
-                st.warning("Select at least one class in the sidebar.")
-            else:
-                progress_bar = st.progress(value=0.0, text="Starting...")
-                st.session_state["processed_video"] = render_video(
-                    model=model,
-                    video_path=video_to_process_path,
-                    conf=conf,
-                    class_ids=tuple(selected_ids),
-                    display_names=display_names,
-                    progress_bar=progress_bar,
-                )
-                progress_bar.empty()
+        if st.button(label="Run the model on this video", disabled=not can_run, key="run_video"):
+            st.session_state.pop("processed_video", None)
+            with tempfile.TemporaryDirectory() as temp_dir:
+                video_path = Path(temp_dir) / f"upload{Path(uploaded_video.name).suffix}"
+                video_path.write_bytes(uploaded_video.getbuffer())
+                try:
+                    duration = get_video_duration_seconds(video_path)
+                    if duration > MAX_VIDEO_DURATION_SECONDS:
+                        st.error(f"Video too long ({duration:.0f} s). Maximum: {MAX_VIDEO_DURATION_SECONDS} s.")
+                    elif not selected_ids:
+                        st.warning("Select at least one class in the sidebar.")
+                    else:
+                        progress_bar = st.progress(value=0.0, text="Starting...")
+                        try:
+                            st.session_state["processed_video"] = render_video(
+                                model, video_path, conf, selected_ids, display_names, progress_bar,
+                            )
+                        finally:
+                            progress_bar.empty()
+                except (OSError, ValueError) as exc:
+                    st.error(f"Could not process the uploaded video: {exc}")
 
         if "processed_video" in st.session_state:
             st.success("Done!")
@@ -334,6 +361,9 @@ The model analyzes the video frame by frame, so it can take a few minutes to hav
 
 
 with tab_predictions:
+    if model is None:
+        st.info("Load a trained PPE model to run image predictions.")
+        st.stop()
     if not selected_ids:
         st.warning("Select at least one class.")
         st.stop()
@@ -343,24 +373,36 @@ with tab_predictions:
         "Upload your own images",
         type=["jpg", "jpeg", "png"],
         accept_multiple_files=True,
+        key="image_upload",
     )
 
     # Un bouton est "oublié" au prochain rerun, donc on garde le choix dans session_state
-    if st.button("Try with example images"):
-        st.session_state["use_examples"] = True
+    st.button("Try with example images", on_click=select_example_images, key="use_example_images")
     if files:
         st.session_state["use_examples"] = False
 
     # Liste de (nom, image PIL) à prédire
     images_to_predict = []
     if files:
-        images_to_predict = [(file.name, Image.open(file)) for file in files]
+        for file in files:
+            try:
+                with Image.open(file) as image:
+                    images_to_predict.append((file.name, image.convert("RGB")))
+            except OSError:
+                st.error(f"Could not read {file.name}.")
     elif st.session_state.get("use_examples", False):
-        example_paths = sorted(
-            path for path in EXAMPLE_IMAGES_DIR.iterdir()
-            if path.suffix.lower() in [".jpg", ".jpeg", ".png"]
-        )[:NB_EXAMPLES]
-        images_to_predict = [(path.name, Image.open(path)) for path in example_paths]
+        for directory in (EXAMPLE_IMAGES_DIR, DATA_RAW_DIR / "images" / "val"):
+            example_paths = sorted(
+                path for path in directory.glob("*")
+                if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png"}
+            )[:NB_EXAMPLES]
+            if example_paths:
+                break
+        for path in example_paths:
+            with Image.open(path) as image:
+                images_to_predict.append((path.name, image.convert("RGB")))
+        if not example_paths:
+            st.info("Add example images to predict/images/ or upload your own.")
 
     for image_name, image in images_to_predict:
         image = image.convert("RGB")

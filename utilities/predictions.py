@@ -1,14 +1,15 @@
 
 import json
 import logging
+import os
 import pandas as pd
-import sys
 
 from pathlib import Path
-sys.path.append(str(Path.cwd().parents[1]))
 from ultralytics import YOLO
 from utilities.configurations.paths import (
     PROJECT_DIR,
+    PORTFOLIO_YOLO_DIR,
+    PREDICT_MODELS_DIR,
     RED, GREEN, RESET
 )
 
@@ -21,12 +22,47 @@ logging.basicConfig(
 
 
 
+ARCHIVED_PPE_EXPERIMENT = PORTFOLIO_YOLO_DIR / "v_1" / "experiment_09"
+
+
+def find_ppe_weights(weights_path: Path | None = None) -> Path | None:
+    configured = weights_path or os.environ.get("PPE_WEIGHTS")
+    if configured:
+        path = Path(configured).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"PPE checkpoint not found: {path}")
+        return path
+    archived = ARCHIVED_PPE_EXPERIMENT / "weights" / "best.pt"
+    if archived.is_file():
+        return archived
+    candidates = [
+        path
+        for root, glob_pattern in (
+            (PORTFOLIO_YOLO_DIR, "*/experiment_*/weights/best.pt"),
+            (PREDICT_MODELS_DIR, "*/weights/best.pt"),
+        )
+        for path in root.glob(glob_pattern)
+        if path.is_file()
+    ]
+    return max(candidates, key=lambda path: (path.stat().st_mtime, path), default=None)
+
+
+def weights_experiment_dir(weights_path: Path) -> Path:
+    folder = weights_path.parent
+    return folder.parent if folder.name == "weights" else folder
+
+
 def read_best_conf_from_json(best_conf_path):
-    with open(best_conf_path, "r") as file:
+    with open(best_conf_path, "r", encoding="utf-8") as file:
         best_conf_data = json.load(file)
     best_conf = best_conf_data["conf_selected_on_val"]
     conf = best_conf if best_conf is not None else 0.25
     return conf
+
+
+def confidence_for_weights(weights_path: Path) -> float:
+    path = weights_experiment_dir(weights_path) / "evaluation" / "best_conf.json"
+    return read_best_conf_from_json(path) if path.is_file() else 0.25
 
 
 #### This function allows you to make predictions on images with a given model (experiment, with best conf) 
