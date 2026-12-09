@@ -1,26 +1,27 @@
+import subprocess
+import sys
+import tempfile
+import time
+from io import BytesIO
+from pathlib import Path
+
 import cv2
 import imageio.v2 as imageio
 import imageio_ffmpeg
 import numpy as np
 import streamlit as st
-import json
-import subprocess
-import time
-import tempfile
-from PIL import Image
-from pathlib import Path
 from ultralytics import YOLO
-import sys
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
-from utilities.configurations.paths import DATA_RAW_DIR, PREDICT_DIR, PREDICT_RESULTS_DIR
+from utilities.configurations.paths import DATA_RAW_DIR, PREDICT_IMAGES_DIR, PREDICT_RESULTS_DIR, PREDICT_VIDEOS_DIR
 from utilities.predictions import (
     ARCHIVED_PPE_EXPERIMENT, confidence_for_weights, find_ppe_weights, weights_experiment_dir,
 )
 
 
 PREDICTED_VIDEO_PATH = PREDICT_RESULTS_DIR / "videos" / "construction_sites3_predicted_with_id.mp4"
-EXAMPLE_IMAGES_DIR = PREDICT_DIR / "images"
+EXAMPLE_VIDEO_PATH = PREDICT_VIDEOS_DIR / "construction_sites3.mp4"
+IMAGE_TYPES = ("jpg", "jpeg", "png")
 NB_EXAMPLES = 7
 
 MAX_VIDEO_SIZE_MEGABYTES = 20
@@ -37,9 +38,6 @@ DISPLAY_NAMES = {
     "gloves": "gloves",
     "no_gloves": "no gloves",
 }
-HIDDEN_CLASS_NAMES = ["person"]
-
-# Doit être la première commande Streamlit
 st.set_page_config(
     page_title="Worker Safety Detector",
     page_icon="🔍",
@@ -49,32 +47,10 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&display=swap');
-
-    html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stSidebar"],
-    h1, h2, h3, h4, p, label, button, input, textarea, li, a,
-    [data-testid="stMarkdownContainer"], [data-testid="stCaptionContainer"] {
-        font-family: 'Space Grotesk', sans-serif !important;
-    }
-
     .block-container {
-        padding-top: 3.5rem !important;
+        padding-top: 3rem;
+        max-width: 74rem;
     }
-
-    [data-testid="stSidebarUserContent"] {
-        padding-top: 2rem !important;
-    }
-
-    hr {
-        margin: 0.5rem 0 !important;
-    }
-
-    [data-testid="stExpander"] [data-testid="stVerticalBlock"] {
-        gap: 0.6rem;
-    }
-
-    #MainMenu {visibility: hidden;}
-    footer {visibility: hidden;}
     </style>
     """,
     unsafe_allow_html=True,
@@ -82,12 +58,44 @@ st.markdown(
 
 
 @st.cache_resource
-def load_model(path):
+def load_model(path, modified_at):
     return YOLO(str(path))
 
 
-def select_example_images():
-    st.session_state["use_examples"] = True
+@st.cache_data(show_spinner=False)
+def demo_frames(path, modified_at):
+    capture = cv2.VideoCapture(str(path))
+    frames = []
+    try:
+        count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        for position in (count // 5, count // 2, count * 4 // 5):
+            capture.set(cv2.CAP_PROP_POS_FRAMES, position)
+            ok, frame = capture.read()
+            if ok:
+                encoded, jpeg = cv2.imencode(".jpg", frame)
+                if encoded:
+                    frames.append(jpeg.tobytes())
+    finally:
+        capture.release()
+    return frames
+
+
+def example_sources():
+    for folder in (PREDICT_IMAGES_DIR, DATA_RAW_DIR / "images" / "val"):
+        paths = sorted(
+            path for path in folder.glob("*")
+            if path.is_file() and path.suffix.lower().lstrip(".") in IMAGE_TYPES
+        )[:NB_EXAMPLES]
+        if paths:
+            return [(path.name, path) for path in paths]
+    if EXAMPLE_VIDEO_PATH.is_file():
+        return [
+            (f"Construction site frame {index}", BytesIO(frame))
+            for index, frame in enumerate(
+                demo_frames(EXAMPLE_VIDEO_PATH, EXAMPLE_VIDEO_PATH.stat().st_mtime_ns), start=1,
+            )
+        ]
+    return []
 
 
 @st.cache_data(show_spinner=False)
@@ -164,264 +172,174 @@ def encode_video(capture, fps, total_frames, start_time, model, conf,
         return output_path.read_bytes()
 
 
-title_column, links_column = st.columns(spec=[3, 1])
+def show_images(model, confidence, selected_ids, display_names):
+    if model is None:
+        return
 
-title_column.title("Worker Safety Detector")
-
-links_column.markdown(
-    body=(
-        "<div style='text-align: right; padding-top: 1.2rem;'>"
-        "Made by <b>Your Name</b><br>"
-        "<a href='https://www.linkedin.com/in/your-profile' target='_blank'>LinkedIn</a>"
-        " · "
-        "<a href='https://github.com/your-username' target='_blank'>GitHub</a>"
-        "</div>"
-    ),
-    unsafe_allow_html=True,
-)
-
-weights = None
-model = None
-try:
-    weights = find_ppe_weights()
-    if weights is not None:
-        conf = confidence_for_weights(weights)
-        model = load_model(weights)
-except (OSError, ValueError, RuntimeError) as exc:
-    st.error(f"Could not load the PPE model: {exc}")
-
-if model is None:
-    st.info("Train a PPE model with pipeline/main_model.py or set PPE_WEIGHTS to a trained checkpoint to enable uploads.")
-
-experiment_dir = weights_experiment_dir(weights) if weights else ARCHIVED_PPE_EXPERIMENT
-evaluation_test_dir = experiment_dir / "evaluation" / "test"
-names = model.names if model is not None else dict(enumerate(DISPLAY_NAMES))
-
-display_names = {}
-displayable_class_ids = []
-for class_id, class_name in names.items():
-    display_names[class_id] = DISPLAY_NAMES.get(class_name, class_name.replace("_", " "))
-    if class_name not in HIDDEN_CLASS_NAMES:
-        displayable_class_ids.append(class_id)
-
-experiment_info = {}
-experiment_info_path = experiment_dir / "experiment_info.json"
-if experiment_info_path.is_file():
-    with experiment_info_path.open(encoding="utf-8") as file:
-        metadata = json.load(file)
-    if metadata.get("experiment", {}).get("name") == experiment_dir.name:
-        experiment_info = metadata
-model_name = experiment_info.get("experiment", {}).get("model_name", "?")
-training_parameters = experiment_info.get("training_parameters", {})
-
-st.write("")
-with st.expander("About the project"):
-    st.markdown("#### Why this project")
-    st.write(
-        f"""I wanted a deep learning project on a concrete problem, so I searched Kaggle and found a dataset for detecting personal protective equipment (PPE) on construction sites. 
-Checking whether workers wear their helmet, vest and gloves correctly is a real safety use case."""
-    )
-    st.divider()
-    st.markdown("#### Data")
-    st.write(
-        f"""Construction site CCTV images, with equipment worn, worn wrong or missing."""
-    )
-    st.markdown(
-        f"""[Dataset on Kaggle](https://www.kaggle.com/datasets/simuletic/cctv-ppe-compliance-detection-dataset)  | 
- [Direct download](https://drive.usercontent.google.com/download?id=1PDlTuz8etzUGjU4uK4yyZneY55G-ERdv&export=download&confirm=t)"""
-    )
-
-    st.divider()
-    st.markdown("#### Model")
-    st.write(f"""YOLO (Ultralytics), fine-tuned on this dataset. It detects {len(displayable_class_ids)} classes:""")
-    st.markdown(" · ".join(f"`{display_names[class_id]}`" for class_id in displayable_class_ids))
-
-    row_1 = st.columns(4)
-    row_1[0].metric("Base model", model_name)
-    row_1[1].metric("Epochs", training_parameters.get("epochs", "?"))
-    row_1[2].metric("Image size", training_parameters.get("imgsz", "?"))
-    row_1[3].metric("Batch size", training_parameters.get("batch", "?"))
-
-    row_2 = st.columns(4)
-    row_2[0].metric("Patience", training_parameters.get("patience", "?"))
-    row_2[1].metric("Frozen layers", training_parameters.get("freeze", "?"))
-    row_2[2].metric("Mosaic", training_parameters.get("mosaic", "?"))
-
-    st.divider()
-    st.markdown("#### Performance")
-    st.write("À compléter (mAP50, précision, rappel sur le jeu de test).")
-
-    st.divider()
-    st.markdown("#### Error analysis")
-    st.markdown(
-        """
-I analyzed the model's mistakes in three categories:
-- **Missed** (false negative): an object is present but not predicted
-- **Hallucinated** (false positive): an object is predicted but not present
-- **Misclassified** (wrong label): right place, wrong class
-"""
-    )
-
-    st.divider()
-    st.markdown("#### Limits")
-    st.write("À compléter (cas où le modèle se trompe, images réelles ou synthétiques ?).")
-
-
-with st.sidebar:
-    st.header("Settings")
-
-    st.write("Classes to display")
-    selected_ids = []
-    for class_id in displayable_class_ids:
-        if st.checkbox(label=display_names[class_id], value=True, key=f"class_{class_id}"):
-            selected_ids.append(class_id)
-
-st.write("")
-tab_video, tab_predictions, tab_performance = st.tabs(["Try with video", "Try with image", "Performance"])
-
-# Le onglet Performance est écrit en premier : le st.stop() plus bas
-# (aucune classe cochée) n'empêche pas son affichage.
-with tab_performance:
-    st.subheader("Evaluation on the test set")
-    evaluation_images = sorted(evaluation_test_dir.glob("*.png"))
-    if not evaluation_images:
-        st.info("No evaluation images found.")
-    columns = st.columns(2)
-    for i, image_path in enumerate(evaluation_images):
-        columns[i % 2].image(str(image_path), caption=image_path.stem)
-
-
-with tab_video:
-    st.subheader("Video demo")
-
-    _, center, _ = st.columns([1, 2, 1])
-    with center:
-        st.markdown("##### 1. Pre-recorded result")
-        if PREDICTED_VIDEO_PATH.is_file():
-            try:
-                st.video(
-                    data=play_demo_video(PREDICTED_VIDEO_PATH, PREDICTED_VIDEO_PATH.stat().st_mtime),
-                    loop=True, autoplay=True, muted=True,
-                )
-            except (OSError, subprocess.SubprocessError):
-                st.warning("The pre-recorded video could not be prepared for playback.")
-        else:
-            st.info("No pre-recorded video found.")
-
-        st.divider()
-        st.markdown("##### 2. Try it yourself")
-        st.info(
-            f"""This is a demo: videos are limited to {MAX_VIDEO_DURATION_SECONDS} seconds and {MAX_VIDEO_SIZE_MEGABYTES} MB.
-
-The model analyzes the video frame by frame, so it can take a few minutes to have the results.
-""")
-        st.write("")
-        uploaded_video = st.file_uploader(
-            label="Upload your own video",
-            type=["mp4", "mov", "avi"],
-            disabled=model is None,
-            key="video_upload",
+    source = st.radio("Image source", ["Upload images", "Example images"], horizontal=True)
+    if source == "Upload images":
+        files = st.file_uploader(
+            "Upload your own images", type=IMAGE_TYPES, accept_multiple_files=True, key="image_upload",
         )
+        sources = [(file.name, file) for file in files]
+    else:
+        sources = example_sources()
+        if not sources:
+            st.info("Upload your own images or add examples to predict/images/.")
 
-        can_run = model is not None and uploaded_video is not None
-        if uploaded_video is not None:
-            video_size_megabytes = uploaded_video.size / (1024 * 1024)
-            if video_size_megabytes > MAX_VIDEO_SIZE_MEGABYTES:
-                st.error(
-                    f"Video too large ({video_size_megabytes:.1f} MB). "
-                    f"Maximum: {MAX_VIDEO_SIZE_MEGABYTES} MB."
-                )
-                can_run = False
+    if not selected_ids:
+        st.info("Select at least one equipment class in the sidebar.")
+        return
 
-        if st.button(label="Run the model on this video", disabled=not can_run, key="run_video"):
-            st.session_state.pop("processed_video", None)
+    for name, image_source in sources:
+        try:
+            image_bytes = image_source.read_bytes() if isinstance(image_source, Path) else image_source.getvalue()
+            image_bgr = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if image_bgr is None:
+                raise ValueError("Invalid image data")
+            original = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+        except (OSError, ValueError, cv2.error):
+            st.error(f"Could not open {name}. Choose a valid JPG or PNG image.")
+            continue
+
+        try:
+            result = model.predict(
+                source=image_bgr, conf=confidence, classes=selected_ids, verbose=False,
+            )[0]
+            result.names = display_names
+            annotated = cv2.cvtColor(result.plot(), cv2.COLOR_BGR2RGB)
+        except (RuntimeError, ValueError, cv2.error) as error:
+            st.error(f"Detection failed for {name}. {error}")
+            continue
+
+        with st.container(border=True):
+            st.subheader(name)
+            col_original, col_prediction = st.columns(2)
+            col_original.image(original, caption="Original")
+            count = len(result.boxes)
+            label = f"{count} detection" if count == 1 else f"{count} detections"
+            col_prediction.image(annotated, caption=label)
+            if not count:
+                st.caption("No selected equipment classes met the confidence threshold.")
+
+
+def show_video(model, confidence, selected_ids, display_names):
+    if PREDICTED_VIDEO_PATH.is_file():
+        st.subheader("Pre-recorded example")
+        try:
+            st.video(
+                play_demo_video(PREDICTED_VIDEO_PATH, PREDICTED_VIDEO_PATH.stat().st_mtime_ns),
+                muted=True,
+            )
+        except (OSError, subprocess.SubprocessError):
+            st.warning("The pre-recorded video could not be prepared for playback.")
+
+    if model is None:
+        return
+
+    st.subheader("Analyse a video")
+    st.caption(f"MP4, MOV or AVI · Up to {MAX_VIDEO_DURATION_SECONDS} seconds and {MAX_VIDEO_SIZE_MEGABYTES} MB.")
+    uploaded = st.file_uploader(
+        "Upload your own video", type=["mp4", "mov", "avi"], key="video_upload",
+        on_change=clear_video_result,
+    )
+    can_run = uploaded is not None
+    if uploaded is not None and uploaded.size > MAX_VIDEO_SIZE_MEGABYTES * 1024**2:
+        st.error(f"Choose a video smaller than {MAX_VIDEO_SIZE_MEGABYTES} MB.")
+        can_run = False
+
+    if st.button("Run detection", type="primary", disabled=not can_run, key="run_video"):
+        clear_video_result()
+        if not selected_ids:
+            st.warning("Select at least one equipment class in the sidebar.")
+        else:
             with tempfile.TemporaryDirectory() as temp_dir:
-                video_path = Path(temp_dir) / f"upload{Path(uploaded_video.name).suffix}"
-                video_path.write_bytes(uploaded_video.getbuffer())
+                video_path = Path(temp_dir) / f"upload{Path(uploaded.name).suffix}"
                 try:
+                    video_path.write_bytes(uploaded.getbuffer())
                     duration = get_video_duration_seconds(video_path)
                     if duration > MAX_VIDEO_DURATION_SECONDS:
-                        st.error(f"Video too long ({duration:.0f} s). Maximum: {MAX_VIDEO_DURATION_SECONDS} s.")
-                    elif not selected_ids:
-                        st.warning("Select at least one class in the sidebar.")
+                        st.error(f"Choose a video no longer than {MAX_VIDEO_DURATION_SECONDS} seconds.")
                     else:
-                        progress_bar = st.progress(value=0.0, text="Starting...")
+                        progress_bar = st.progress(0.0, text="Starting detection")
                         try:
                             st.session_state["processed_video"] = render_video(
-                                model, video_path, conf, selected_ids, display_names, progress_bar,
+                                model, video_path, confidence, selected_ids, display_names, progress_bar,
                             )
                         finally:
                             progress_bar.empty()
-                except (OSError, ValueError) as exc:
-                    st.error(f"Could not process the uploaded video: {exc}")
+                except (OSError, ValueError, RuntimeError) as error:
+                    st.error(f"Could not process the uploaded video. {error}")
 
-        if "processed_video" in st.session_state:
-            st.success("Done!")
-            st.video(data=st.session_state["processed_video"])
+    if "processed_video" in st.session_state:
+        st.video(st.session_state["processed_video"])
 
 
-with tab_predictions:
-    if model is None:
-        st.info("Load a trained PPE model to run image predictions.")
-        st.stop()
-    if not selected_ids:
-        st.warning("Select at least one class.")
-        st.stop()
+def clear_video_result():
+    st.session_state.pop("processed_video", None)
 
-    st.write("")
-    files = st.file_uploader(
-        "Upload your own images",
-        type=["jpg", "jpeg", "png"],
-        accept_multiple_files=True,
-        key="image_upload",
-    )
 
-    # Un bouton est "oublié" au prochain rerun, donc on garde le choix dans session_state
-    st.button("Try with example images", on_click=select_example_images, key="use_example_images")
-    if files:
-        st.session_state["use_examples"] = False
+st.title("Worker Safety Detector")
+st.caption("Detect hard hats, safety vests and gloves in construction-site images and videos.")
 
-    # Liste de (nom, image PIL) à prédire
-    images_to_predict = []
-    if files:
-        for file in files:
-            try:
-                with Image.open(file) as image:
-                    images_to_predict.append((file.name, image.convert("RGB")))
-            except OSError:
-                st.error(f"Could not read {file.name}.")
-    elif st.session_state.get("use_examples", False):
-        for directory in (EXAMPLE_IMAGES_DIR, DATA_RAW_DIR / "images" / "val"):
-            example_paths = sorted(
-                path for path in directory.glob("*")
-                if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png"}
-            )[:NB_EXAMPLES]
-            if example_paths:
-                break
-        for path in example_paths:
-            with Image.open(path) as image:
-                images_to_predict.append((path.name, image.convert("RGB")))
-        if not example_paths:
-            st.info("Add example images to predict/images/ or upload your own.")
+weights = None
+model = None
+display_names = {}
+confidence = 0.25
+try:
+    weights = find_ppe_weights()
+    if weights is not None:
+        candidate = load_model(weights, weights.stat().st_mtime_ns)
+        display_names = {
+            class_id: DISPLAY_NAMES[class_name]
+            for class_id, class_name in candidate.names.items()
+            if class_name in DISPLAY_NAMES and class_name != "person"
+        }
+        if not display_names:
+            raise ValueError("This checkpoint does not contain any supported PPE classes.")
+        model = candidate
+except (OSError, ValueError, RuntimeError, EOFError) as error:
+    st.error(f"Could not load the PPE checkpoint. {error}")
 
-    for image_name, image in images_to_predict:
-        image = image.convert("RGB")
-        image_bgr = np.array(image)[:, :, ::-1]  # RGB -> BGR (convention Ultralytics/OpenCV)
+if model is None:
+    st.info("To run detection, train a model with `uv run pipeline/main_model.py` or set `PPE_WEIGHTS` to an existing PPE checkpoint.")
+    selected_ids = []
+else:
+    try:
+        confidence = float(confidence_for_weights(weights))
+        if not 0 <= confidence <= 1:
+            raise ValueError
+    except (OSError, ValueError, TypeError, KeyError):
+        confidence = 0.25
+        st.warning("The saved confidence threshold is unreadable. Using 0.25.")
 
-        result = model.predict(
-            source=image_bgr,
-            conf=conf,
-            classes=selected_ids,
-            verbose=False,
-        )[0]
-
-        result.names = display_names
-        annotated_bgr = result.plot()
-        annotated_rgb = annotated_bgr[:, :, ::-1]  # BGR -> RGB pour Streamlit
-
-        col_original, col_prediction = st.columns(2)
-        col_original.image(image=image, caption=f"{image_name}: original")
-        col_prediction.image(
-            image=annotated_rgb,
-            caption=f"{image_name}: {len(result.boxes)} detections",
+    with st.sidebar:
+        st.header("Detection settings")
+        st.caption(f"Checkpoint · {weights_experiment_dir(weights).name} / {weights.name}")
+        selected_ids = st.multiselect(
+            "Equipment classes", list(display_names), default=list(display_names),
+            format_func=display_names.__getitem__, on_change=clear_video_result,
         )
+        confidence = st.slider(
+            "Confidence threshold", 0.0, 1.0, confidence, step=0.01,
+            key=f"confidence_{weights}", on_change=clear_video_result,
+        )
+
+experiment_dir = weights_experiment_dir(weights) if model is not None else ARCHIVED_PPE_EXPERIMENT
+evaluation_images = sorted((experiment_dir / "evaluation" / "test").glob("*.png"))
+tab_labels = ["Images", "Video"]
+if evaluation_images:
+    tab_labels.append("Test evaluation")
+
+tabs = st.tabs(tab_labels, default="Images" if model is not None else "Video")
+with tabs[0]:
+    show_images(model, confidence, selected_ids, display_names)
+with tabs[1]:
+    show_video(model, confidence, selected_ids, display_names)
+if evaluation_images:
+    with tabs[2]:
+        if model is None:
+            st.caption("Archived evaluation")
+        columns = st.columns(2)
+        for index, image_path in enumerate(evaluation_images):
+            columns[index % 2].image(str(image_path), caption=image_path.stem.replace("_", " "))

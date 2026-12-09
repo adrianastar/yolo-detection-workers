@@ -29,7 +29,9 @@ If you already have a trained PPE checkpoint, install the dependencies, set `PPE
 
 The app and video export use `PPE_WEIGHTS` when set. Otherwise they look for the archived `portfolio/yolo/v_1/experiment_09/weights/best.pt` and then the newest local `best.pt` under `portfolio/yolo/` or `predict/models/`. The archived weights are supplied separately. For any checkpoint, the confidence threshold comes from its experiment's `evaluation/best_conf.json` when available and defaults to `0.25`.
 
-Upload JPG, JPEG or PNG images, or add example images to `predict/images/`. The video tab processes MP4, MOV and AVI uploads frame by frame, up to 15 seconds and 20 MB. The Performance tab displays test plots when the selected experiment has them. The repository includes [archived test plots](portfolio/yolo/v_1/experiment_09/evaluation/test).
+In **Images**, upload JPG, JPEG or PNG files or choose **Example images**. The app looks for examples in `predict/images/` and the local validation set, then falls back to frames from the bundled construction-site video. Use the sidebar to select equipment classes and adjust the confidence threshold.
+
+The **Video** tab accepts MP4, MOV and AVI uploads up to 15 seconds and 20 MB. The **Test evaluation** tab appears when plots are available. The repository includes [archived test plots](portfolio/yolo/v_1/experiment_09/evaluation/test).
 
 ## Prepare data, train and evaluate
 

@@ -1,0 +1,17 @@
+{
+  "experiment": {
+    "name": "experiment_01",
+    "model_name": "yolo26x"
+  },
+  "training_parameters": {
+    "epochs": 15,
+    "patience": 0,
+    "freeze": 0,
+    "imgsz": 640,
+    "batch": 16,
+    "mosaic": 1.0,
+    "close_mosaic": 10,
+    "seed": 3,
+    "device": "cuda:0"
+  }
+}

@@ -1,0 +1,20 @@
+
+EXPERIMENT
+→ name: experiment_01
+→ initial used weights: C:\Users\emper\Documents\GitHub\yolo-detection-workers\portfolio\yolo\pretrained\yolo26x.pt
+→ trained on data from YAML: data\model_formats\yolo\v_2_bis\data.yaml
+_____________________________________________________________________________
+OUTPUT
+→ directory: portfolio\yolo\v_2_bis\experiment_01
+_____________________________________________________________________________
+TRAINING PARAMETERS
+→ epochs: 15
+→ patience: 0
+→ freeze: 0
+→ imgsz: 640
+→ batch: 16
+→ mosaic: 1.0
+→ close_mosaic: 10
+→ seed: 3
+→ device: cuda:0
+_____________________________________________________________________________
