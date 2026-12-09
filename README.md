@@ -1,125 +1,65 @@
-# Object Detection with YOLO
+# Worker Safety Detector
 
-A project for preparing annotated image datasets, training and comparing YOLO models, and running predictions with selected model weights.
+This project fine-tunes Ultralytics YOLO to detect workers and their personal protective equipment (PPE) in construction-site CCTV footage. It includes notebooks for preparing the dataset, training and comparing models, and analysing errors, plus a Streamlit demo for images and short videos.
 
-Notebooks support the first exploratory approach: data exploration, processing checks, annotation inspection, and visual model comparisons. Scripts automate the repeatable data preparation and training steps. The `predict` folder provides the prediction workflow required by the assignment.
-
-## Project layout
-
-```text
-data/
-    dataset_versions/   Pre-processed data (filenames, rotation), split and rebalanced data
-    model_formats/      Data ready for model (YOLO) ingestion
-    raw/                Raw data (as downloaded from the internet)
-
-notebooks/              Exploration, checks, model training and experiment comparisons
-    dataset_versions/   Create dataset versions: pre-processing, splitting and rebalancing
-    model_formats/      Format data for YOLO
-    portfolio/          Run different models and compare results
-    predict/            Explore predictions
-
-pipeline/               Data preparation and training code
-    scripts/            Automated data preparation and training steps developed in notebooks
-    main_data.py        Prepare, split, rebalance and format datasets
-    main_model.py       Train a model on an existing YOLO dataset
-
-portfolio/
-    yolo/               Pretrained models and training experiments with their weights
-        pretrained/     Pretrained weights used to initialize training
-        <version>/      Training experiments for a dataset version
-
-predict/
-    images/             Input images
-    models/             Selected experiments: weights and validation configuration
-    results/            Prediction outputs
-        labels/         results.csv
-        images/         Images with the selected predicted boxes
-    scripts/            Prediction and export functions
-    main_predict.py     Run predictions (input: images/, output: results/)
-
-utilities/
-    configurations/             Constants, device selection and centralized paths
-    normalize_coordinates.py    Shared functions for normalizing box coordinates
-    visualization.py            Shared functions for visual annotation checks
-```
+The **CCTV PPE Compliance Detection Dataset** has nine classes covering people, hard hats and vests (worn correctly, worn incorrectly or absent), and gloves (present or absent). The demo hides `person` and lets users select which PPE classes to display. The class IDs are defined in the [YOLO formatting notebook](notebooks/model_formats/3_yolo_formatting.ipynb).
 
 ## Installation
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/). The project requires Python 3.13 or newer. From the project root, install the locked dependencies:
+Install `uv` and run the following command from the repository root. The project requires Python 3.13 or newer. Select the project's `.venv` Python interpreter as the kernel when opening the notebooks.
 
-```bash
-uv sync
+```sh
+uv sync --locked
 ```
 
-Run the commands below from the same directory. For notebooks, select the project's `.venv` Python environment as the kernel.
+## Run the Streamlit demo
 
+The demo uses `portfolio/yolo/v_1/experiment_09/` by default. You can run inference with the trained checkpoint without downloading the training dataset.
 
-## step0_setup_project.py 
+1. Supply `portfolio/yolo/v_1/experiment_09/weights/best.pt` or set `WEIGHTS_PATH` to another trained PPE checkpoint. The repository includes [evaluation outputs and the validation confidence threshold](portfolio/yolo/v_1/experiment_09/evaluation), but the checkpoint is required separately. The app expects `evaluation/best_conf.json` next to the experiment's `weights/` directory, with a `conf_selected_on_val` key.
+2. Set `PREDICTED_VIDEO_PATH` to an existing clip in [predict/main_streamlit.py](predict/main_streamlit.py). The default `predict/construction_sites2_predicted.mp4` is absent from the checkout. The repository includes an [annotated construction-site example](predict/results/videos/construction_sites3_predicted_with_id.mp4).
+3. Start the app from the repository root.
 
-Run `uv run pipeline/scripts/step0_setup_project.py` first, at the start of the project.
-
-It:
-- creates the project folders that are missing 
-- checks that the raw data is in `data/raw/` and if absent, it downloads it from `DATA_DOWNLOAD_URL`
-
-### Troubleshooting
-If something goes wrong, check in `utilities/configurations/constants/data.py` that:
-- `DATA_DOWNLOAD_URL` is the correct link to the data
-- the expected folders and files match exactly the archive content:
-  `annotations/`, `assets/`, `images/`, `labels/`, `data.yaml`, `LICENSE`
-
-If `data/raw/` is incomplete, empty it and run the script again.
-You can also download the data manually from `DATA_DOWNLOAD_URL`, unzip it, and put its content directly in `data/raw/`.
-Do not rename any folders and files afterwards.
-
-
-
-
-
-
-## Run predictions
-
-This workflow does not require downloading the training dataset or training a model.
-
-1. Put input images directly in `predict/images/` (subfolders are not scanned).
-2. In `predict/main_predict.py`, select `model_experiment_dir` and choose whether to export the CSV, annotated images, or both.
-3. Ensure the selected model folder contains `weights/best.pt` and `evaluation/best_conf.json`. The latter stores `conf_selected_on_val`, generated through the model-comparison notebook.
-
-```bash
-uv run predict/main_predict.py
+```sh
+uv run streamlit run predict/main_streamlit.py
 ```
 
-Outputs are saved under `predict/results/`:
+Upload JPG, JPEG or PNG images, or add example images to `predict/images/`. The video tab processes MP4, MOV and AVI uploads frame by frame, up to 15 seconds and 20 MB. The Performance tab shows evaluation plots from the experiment's test split. The demo reads its training summary from the optional `experiment_info.json` file. The JSON currently stored under `experiment_09` describes `experiment_10_yolo11n`.
 
-- `labels/results.csv`: one selected prediction per image, without a header, using semicolons: `image_name;x1;y1;x2;y2;class`. Coordinates are in pixels.
-- `images/`: images with the selected bounding boxes, when image export is enabled.
+## Prepare data, train and evaluate
 
-An existing CSV is replaced, and images with the same output filenames are overwritten. The current selection rules are assignment-specific: prefer the sole detection belonging to class 1 or 2; otherwise select the largest box. If nothing is detected, export `image_name;0;0;1;1;0`.
+1. **Download the raw dataset.** The setup script creates the project directories and downloads the archive configured in [data.py](utilities/configurations/constants/data.py). For manual setup, extract `annotations/`, `assets/`, `images/`, `labels/`, `data.yaml` and `LICENSE` directly into `data/raw/`.
 
-## Prepare data
+   ```sh
+   uv run pipeline/scripts/step0_setup_project.py
+   ```
 
-Review the data settings in `utilities/configurations/constants/data.py` and choose `v_before_rebalancing` and `v_after_rebalancing` in `pipeline/main_data.py`.
+2. **Prepare the PPE dataset.** Run the [data preparation](notebooks/dataset_versions/1_data_preparation.ipynb), [train/validation/test split](notebooks/dataset_versions/2_train_test_split.ipynb) and [YOLO formatting](notebooks/model_formats/3_yolo_formatting.ipynb) notebooks in order. They prepare the images and bounding boxes, split the original validation set into validation and test, and export the images, labels and `data.yaml`. The default training-ready dataset is written to `data/model_formats/yolo/v_1/`.
+3. **Train.** The [training notebook](notebooks/portfolio/4_run_yolo.ipynb) contains runs for `yolo11n`, `yolo26s` and `yolo26x` on `v_1`. For the script entry point, set the dataset version `v` in [pipeline/main_model.py](pipeline/main_model.py) to match your prepared dataset. The script currently uses `v_2_bis` and `yolo26x.pt`. Running it creates a numbered experiment under `portfolio/yolo/<version>/` with weights, metrics, plots and training parameters.
 
-```bash
-uv run pipeline/main_data.py
-```
+   ```sh
+   uv run pipeline/main_model.py
+   ```
 
-This checks/downloads the configured raw data, prepares images and annotations, creates train/validation/test splits, copies the dataset into the next version, rebalances the training split when needed, and exports YOLO-formatted data. Selected background images are added to the YOLO training images. Annotation verification exports can be enabled in the entry point.
+4. **Compare runs and inspect errors.** The [comparison notebook](notebooks/portfolio/5_compare_runs.ipynb) evaluates models, chooses a confidence threshold using the validation F1 curve and writes it to `evaluation/best_conf.json`. The [error analysis notebook](notebooks/portfolio/6_analyse_errors.ipynb) inspects false positives, missed detections and wrong class assignments. The [archived `v_1` runs](portfolio/yolo/v_1) include training logs, curves and sample predictions.
 
-Prepared versions are stored in `data/dataset_versions/`; the training-ready output is in `data/model_formats/yolo/<version>/`. Reusing version names can recreate existing outputs, so choose the intended versions before running.
 
-## Train and compare models
+## Export predictions
 
-In `pipeline/main_model.py`, select the initial weights, the prepared dataset version, and the training parameters.
+- **Images.** Add inputs to `predict/images/` and run the [image prediction notebook](notebooks/predict/7_predict_images.ipynb). It exports annotated images to `predict/results/images/` and writes `predict/results/labels/results.csv` without a header. Each detection has the format `filename;class_id;x1;y1;x2;y2`, with normalized corner coordinates. Images without a detection get a `no_label` row with zero coordinates.
+- **Video.** The [video prediction notebook](notebooks/predict/8_predict_video.ipynb) demonstrates tracking and can render track IDs on a video. The [standalone script](predict/generate_predicted_video.py) uses ByteTrack and writes an annotated MP4 to `predict/results/videos/`. Set `VIDEO_PATH`, `PREDICTED_VIDEO_PATH` and `WEIGHTS_PATH` in the script as needed, then run it from the repository root. It uses the same default checkpoint and confidence configuration as the demo.
 
-```bash
-uv run pipeline/main_model.py
-```
+  ```sh
+  uv run predict/generate_predicted_video.py
+  ```
 
-Training requires `data/model_formats/yolo/<version>/data.yaml` and its corresponding images and labels. Each run creates an experiment under `portfolio/yolo/<version>/experiment_XX/`, containing weights and training results.
+## Repository layout
 
-Use `notebooks/portfolio/6_compare_runs.ipynb` to compare models, inspect predictions, select a confidence threshold on validation, and prepare a selected experiment for prediction. Model comparison stays in a notebook for its interactive tables and visualizations. Reserve the test set for final evaluation after model and parameter selection.
-
-## Adapt to another dataset
-
-The workflow can support other object-detection tasks, but the current processing and prediction rules are dataset-specific. Adapt the data sources, class definitions, annotation processing, and prediction selection rules. Use notebooks to explore and validate those changes, then update the scripts for repeatable execution.
+| Path | Contents |
+| --- | --- |
+| `data/` | Raw data, intermediate versions and YOLO datasets generated locally |
+| [`notebooks/`](notebooks/) | PPE dataset preparation, training, evaluation and prediction |
+| [`pipeline/`](pipeline/) | Setup, training and data processing scripts |
+| [`portfolio/yolo/`](portfolio/yolo/) | Training experiments, evaluation outputs and local model weights |
+| [`predict/`](predict/) | Streamlit demo, video export script, example videos and prediction outputs |
+| [`utilities/`](utilities/) | Shared paths, device selection, coordinate conversion and visualization |

@@ -1,4 +1,4 @@
-from scripts.step0_setup_download_data import check_structure_and_download_raw_data
+from scripts.step0_setup_project import setup_project
 from scripts.step1_data_preparation import data_preparation
 from scripts.step2_train_test_split import data_train_test_split
 from scripts.step3_rebalancing_train import data_rebalancing_train
@@ -10,7 +10,7 @@ v_after_rebalancing = "v_2_bis"
 ###################################################################################################################
 
 def main() -> None:
-    check_structure_and_download_raw_data()
+    setup_project()
     data_preparation(
         v=v_before_rebalancing,
         export_images_with_labels_verifications=True,
