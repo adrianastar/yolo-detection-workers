@@ -1,0 +1,14 @@
+README.md
+pyproject.toml
+pipeline/scripts/__init__.py
+pipeline/scripts/step0_setup_project.py
+pipeline/scripts/step1_data_preparation.py
+pipeline/scripts/step2_train_test_split.py
+pipeline/scripts/step3_rebalancing_train.py
+pipeline/scripts/step4_yolo_formatting.py
+pipeline/scripts/step5_run_yolo.py
+pipeline/statues_head_detection.egg-info/PKG-INFO
+pipeline/statues_head_detection.egg-info/SOURCES.txt
+pipeline/statues_head_detection.egg-info/dependency_links.txt
+pipeline/statues_head_detection.egg-info/requires.txt
+pipeline/statues_head_detection.egg-info/top_level.txt

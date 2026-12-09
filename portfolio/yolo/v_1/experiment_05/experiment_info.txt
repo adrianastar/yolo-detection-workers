@@ -1,0 +1,19 @@
+
+EXPERIMENT
+→ name: experiment_05
+→ initial used weights: portfolio/yolo/pretrained/yolo26s.pt
+→ data YAML: data/model_formats/yolo/v_1/data.yaml
+_____________________________________________________________________________
+TRAINING PARAMETERS
+→ epochs: 100
+→ patience: 10
+→ freeze: 11
+→ imgsz: 640
+→ batch: 16
+→ mosaic: 1.0
+→ close_mosaic: 10
+→ seed: 3
+→ device: mps
+_____________________________________________________________________________
+OUTPUT
+→ directory: portfolio/yolo/v_1/experiment_05

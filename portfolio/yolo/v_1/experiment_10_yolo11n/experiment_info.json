@@ -1,0 +1,20 @@
+{
+    "experiment": {
+        "name": "experiment_10_yolo11n",
+        "model_name": "yolo11n",
+        "initial_weights": "portfolio/yolo/pretrained/yolo11n.pt",
+        "data_yaml": "data/model_formats/yolo/v_1/data.yaml",
+        "output_directory": "portfolio/yolo/v_1/experiment_10_yolo11n"
+    },
+    "training_parameters": {
+        "epochs": 100,
+        "patience": 10,
+        "freeze": 0,
+        "imgsz": 640,
+        "batch": 16,
+        "mosaic": 1.0,
+        "close_mosaic": 10,
+        "seed": 3,
+        "device": "mps"
+    }
+}

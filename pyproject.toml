@@ -1,0 +1,40 @@
+[project]
+name = "yolo-detection-workers"
+version = "0.1.0"
+description = "Workers detection and classification"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "ipykernel>=7.4.0",
+    "iterative-stratification>=0.1.9",
+    "matplotlib>=3.11.2",
+    "opencv-python>=5.0.0.93",
+    "pandas>=3.1.0",
+    "pyyaml>=6.0.3",
+    "scikit-learn>=1.9.1",
+    "ultralytics>=8.4.214",
+    "torch",
+    "torchvision",
+    "streamlit>=1.67.0",
+    "imageio>=2.38.2",
+    "imageio-ffmpeg>=0.8.2",
+]
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["pipeline"]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu134", marker = "sys_platform == 'win32'" },
+]
+torchvision = [
+    { index = "pytorch-cu134", marker = "sys_platform == 'win32'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu134"
+url = "https://download.pytorch.org/whl/cu134"
+explicit = true
